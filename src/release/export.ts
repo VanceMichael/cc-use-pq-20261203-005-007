@@ -74,8 +74,9 @@ export function provenance(publications:Publications,campaign:Campaign,releaseId
   need(digest(body)===hash && hash===link.digest && closure.frame===release.frame,
     "CLOSURE_HASH","区域封存与发布件指纹不符");
   return {release:release.id,closure:closure.id,verified:true,frame:closure.frame,stamp:closure.stamp,
-    totals:closure.totals,coverage:closure.coverage.map(({target,outcome,submission,decision,returnHash,reviewHash,schema})=>
-      ({target,outcome,submission,decision,returnHash,reviewHash,schema}))};
+    totals:closure.totals,reviews:closure.rounds,
+    coverage:closure.coverage.map(({target,outcome,submission,decision,returnHash,reviewHash,schema,audit})=>
+      ({target,outcome,submission,decision,returnHash,reviewHash,schema,audit}))};
 }
 export function compareExports(first:ReturnType<typeof exportRelease>,second:ReturnType<typeof exportRelease>) {
   return {sameRelease:first.metadata.releaseHash===second.metadata.releaseHash,

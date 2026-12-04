@@ -10,10 +10,14 @@ import { incidentView } from "../field/incidents.js";
 import { intakeList } from "../frame/import_receipts.js";
 import { getCampaign } from "../frame/directory.js";
 import { attendance, monitoring } from "../operations/monitor.js";
+import { previewRound } from "../review/rounds.js";
 import { runCommand } from "../service/commands.js";
-import { districtStatus, eventView, formView, releaseView, returnDetail, reviewQueue, targetHistory, taskQueue } from "../service/queries.js";
+import {
+  districtStatus, eventView, formView, releaseView, returnDetail, reviewQueue,
+  reviewTasks, roundDetail, roundList, targetHistory, taskQueue,
+} from "../service/queries.js";
 
-const roleNames=["coordinator","enumerator","reviewer","publisher"] as const;
+const roleNames=["coordinator","enumerator","reviewer","publisher","supervisor"] as const;
 const maximumBody=512*1024;
 
 function identity(request:IncomingMessage):Actor {
@@ -85,6 +89,14 @@ async function handle(request:IncomingMessage,response:ServerResponse,store:Book
     respond(response,200,previewBatch(store,actor,await bodyOf(request)));
     return;
   }
+  if (request.method==="POST" && url.pathname==="/review-round-preview") {
+    respond(response,200,previewRound(store,actor,await bodyOf(request)));
+    return;
+  }
+  if (request.method==="POST" && url.pathname==="/audit-round-preview") {
+    respond(response,200,previewRound(store,actor,await bodyOf(request)));
+    return;
+  }
   const chunks=url.pathname.split("/");
   const [,prefix,campaign,kind,id,tail]=chunks;
   need(request.method==="GET" && prefix==="campaigns" && campaign && kind && chunks.length<=6,"ROUTE","接口不存在",404);
@@ -102,6 +114,26 @@ async function handle(request:IncomingMessage,response:ServerResponse,store:Book
   }
   if (kind==="review" && id && !tail) {
     respond(response,200,reviewQueue(store,actor,campaign,code(id),queryNumber(url,"limit",100)));
+    return;
+  }
+  if (kind==="review-rounds" && id && !tail) {
+    respond(response,200,roundList(store,actor,campaign,code(id)));
+    return;
+  }
+  if (kind==="audit-rounds" && id && !tail) {
+    respond(response,200,roundList(store,actor,campaign,code(id)));
+    return;
+  }
+  if (kind==="review-round" && id && !tail) {
+    respond(response,200,roundDetail(store,actor,campaign,id));
+    return;
+  }
+  if (kind==="audit-round" && id && !tail) {
+    respond(response,200,roundDetail(store,actor,campaign,id));
+    return;
+  }
+  if (kind==="review-tasks" && !id && !tail) {
+    respond(response,200,reviewTasks(store,actor,campaign));
     return;
   }
   if (kind==="target" && id && !tail) {

@@ -6,6 +6,9 @@ import { returnAt, targetReturns } from "../field/returns.js";
 import { decisionFor } from "../review/decisions.js";
 import { effectiveForm, previewForm } from "../forms/schema.js";
 import { closureFor, compareRelease, coverageFor, releaseAt } from "../release/publication.js";
+import {
+  recheckRound, roundAt, roundSummary,
+} from "../review/rounds.js";
 import type { BookStore } from "../store/book.js";
 
 export function districtStatus(store:BookStore, actor:Actor, campaignId:string, district:string) {
@@ -26,8 +29,12 @@ export function districtStatus(store:BookStore, actor:Actor, campaignId:string, 
       review:recent?.status==="returned" ? decisionFor(state.review,recent)?.finding.reason : undefined};
   });
   const frozen=closureFor(state.publications,campaign.id,district);
+  const reviewRounds=Object.values(state.rounds.rounds)
+    .filter(round=>round.campaign===campaign.id && round.district===district)
+    .sort((a,b)=>a.manifest.opened.when-b.manifest.opened.when || a.id.localeCompare(b.id))
+    .map(roundSummary);
   return {sequence,viewedAt:now,frame:campaign.sealed?.digest,covered:cover.rows.length,
-    total:targets.length,missing:cover.missing,seal:frozen?.hash,items:rows};
+    total:targets.length,missing:cover.missing,seal:frozen?.hash,reviewRounds,items:rows};
 }
 export function taskQueue(store:BookStore,actor:Actor,campaignId:string) {
   permission(actor,"enumerator");
@@ -73,14 +80,23 @@ export function targetHistory(store:BookStore,actor:Actor,campaignId:string,targ
   const target=targetAt(campaign,targetId);
   inDistrict(actor,target.district);
   const items=targetReturns(state.records,campaign.id,target.id);
+  const supplements=Object.values(state.rounds.supplements)
+    .filter(receipt=>receipt.campaign===campaign.id && receipt.target===target.id)
+    .map(receipt=>{
+      const round=state.rounds.rounds[receipt.round];
+      const item=round?.items.find(candidate=>candidate.id===receipt.item);
+      return {receipt,conclusion:item?.conclusion?.kind==="override" ? item.conclusion : undefined,
+        round:receipt.round};
+    });
   if (actor.role==="enumerator") {
     const owns=items.some(item=>item.agent===actor.id) || liveAssignment(state.roster,campaign.id,target.id)?.worker===actor.id;
     need(owns,"RETURN_SCOPE","不能查看其他登记员的记录",403);
     return {sequence,target,items:items.filter(x=>x.agent===actor.id)
-      .map(entry=>({entry,decision:decisionFor(state.review,entry)}))};
+      .map(entry=>({entry,decision:decisionFor(state.review,entry)})),
+      supplements:supplements.filter(row=>row.receipt.agent===actor.id)};
   }
   permission(actor,"reviewer","coordinator");
-  return {sequence,target,items:items.map(entry=>({entry,decision:decisionFor(state.review,entry)}))};
+  return {sequence,target,items:items.map(entry=>({entry,decision:decisionFor(state.review,entry)})),supplements};
 }
 export function returnDetail(store:BookStore,actor:Actor,campaignId:string,id:string) {
   const {state,sequence}=store.read();
@@ -113,4 +129,66 @@ export function eventView(store:BookStore,actor:Actor,campaignId:string,district
   }
   const events=store.history(campaign.id,district,after,limit);
   return {sequence,items:events,next:events.at(-1)?.sequence ?? after};
+}
+
+export function roundList(store:BookStore,actor:Actor,campaignId:string,districtInput:string) {
+  permission(actor,"coordinator","reviewer","supervisor");
+  const district=code(districtInput,"调查区");
+  inDistrict(actor,district);
+  const {state,sequence}=store.read();
+  const campaign=getCampaign(state.directory,campaignId);
+  present(campaign.districts[district],"调查区");
+  const rounds=Object.values(state.rounds.rounds)
+    .filter(round=>round.campaign===campaign.id && round.district===district)
+    .sort((a,b)=>a.manifest.opened.when-b.manifest.opened.when || a.id.localeCompare(b.id))
+    .map(roundSummary);
+  return {sequence,campaign:campaign.id,district,rounds};
+}
+
+export function roundDetail(store:BookStore,actor:Actor,campaignId:string,roundIdInput:string) {
+  permission(actor,"coordinator","reviewer","supervisor");
+  const {state,sequence}=store.read();
+  const campaign=getCampaign(state.directory,campaignId);
+  const round=roundAt(state.rounds,campaign,roundIdInput);
+  inDistrict(actor,round.district);
+  return {
+    sequence,
+    round,
+    checks:recheckRound(round,state.rounds.supplements),
+    supplements:Object.values(state.rounds.supplements)
+      .filter(receipt=>receipt.round===round.id)
+      .sort((a,b)=>a.received.when-b.received.when || a.id.localeCompare(b.id)),
+  };
+}
+
+export function reviewTasks(store:BookStore,actor:Actor,campaignId:string) {
+  permission(actor,"enumerator");
+  const {state,sequence}=store.read();
+  const campaign=getCampaign(state.directory,campaignId);
+  const tasks=[];
+  for (const round of Object.values(state.rounds.rounds)) {
+    if (round.campaign!==campaign.id) {
+      continue;
+    }
+    for (const item of round.items) {
+      const order=item.supplement;
+      if (!order || order.registrar!==actor.id || !actor.districts.includes(order.district)) {
+        continue;
+      }
+      tasks.push({
+        round:round.id,
+        roundStatus:round.status,
+        item:item.id,
+        target:item.target,
+        district:order.district,
+        category:item.category,
+        reasons:item.reasons,
+        originalSubmission:order.originalSubmission,
+        order,
+        receipt:order.receipt ? state.rounds.supplements[order.receipt] : undefined,
+      });
+    }
+  }
+  return {sequence,campaign:campaign.id,tasks:tasks.sort((a,b)=>
+    a.order.request.stamp.when-b.order.request.stamp.when || a.order.id.localeCompare(b.order.id))};
 }

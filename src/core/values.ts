@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export type Role = "coordinator" | "enumerator" | "reviewer" | "publisher";
+export type Role = "coordinator" | "enumerator" | "reviewer" | "publisher" | "supervisor";
 export interface Actor {
   role: Role;
   id: string;

@@ -5,6 +5,7 @@ import { serve } from "./http/server.js";
 import { BookStore } from "./store/book.js";
 import { verifyBook } from "./operations/verify.js";
 import { acceptance } from "./operations/acceptance.js";
+import { reviewAcceptance } from "./operations/review_acceptance.js";
 
 async function main(arguments_:string[]):Promise<void> {
   const [mode,path,portArgument,...extra]=arguments_;
@@ -14,7 +15,12 @@ async function main(arguments_:string[]):Promise<void> {
     console.log(JSON.stringify(await acceptance(),null,2));
     return;
   }
-  need(mode==="serve" || mode==="verify","ARGS","使用 serve [数据库] [端口]、verify 数据库或 acceptance",400);
+  if (mode==="review-acceptance") {
+    need(!path,"ARGS","复核验收使用临时台账",400);
+    console.log(JSON.stringify(await reviewAcceptance(),null,2));
+    return;
+  }
+  need(mode==="serve" || mode==="verify","ARGS","使用 serve [数据库] [端口]、verify 数据库、acceptance 或 review-acceptance",400);
   const filename=resolve(path ?? "field.sqlite");
   if (mode==="verify") {
     need(path && !portArgument,"ARGS","核验须给出已有台账路径",400);

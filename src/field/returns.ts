@@ -40,7 +40,7 @@ export interface Returns {
   entries: Record<string, FieldReturn>;
   deliveries: Record<string, Delivery>;
 }
-const outcomes = ["collected", "absent", "refused", "outside-scope"] as const;
+export const outcomes = ["collected", "absent", "refused", "outside-scope"] as const;
 
 export function returnAt(records: Returns, campaign: Campaign, id: unknown): FieldReturn {
   const item = present(records.entries[code(id, "回执编号")], "现场回执");

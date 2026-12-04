@@ -10,6 +10,8 @@ import type { Publications } from "../release/publication.js";
 
 import type { Incidents } from "../field/incidents.js";
 import type { Intakes } from "../frame/import_receipts.js";
+import type { RoundBook } from "../review/rounds.js";
+import { emptyRoundBook } from "../review/rounds.js";
 
 export interface Book {
   incidents: Incidents;
@@ -19,13 +21,14 @@ export interface Book {
   forms: Forms;
   records: Returns;
   review: Review;
+  rounds: RoundBook;
   publications: Publications;
 }
 const empty = (): Book => ({
   incidents:{items:{}},intakes:{},
   directory:{campaigns:{}},roster:{shifts:{},assignments:{},packets:{},batches:{}},
   forms:{versions:{}},records:{entries:{},deliveries:{}},
-  review:{decisions:{}},publications:{closures:{},releases:{}},
+  review:{decisions:{}},rounds:emptyRoundBook(),publications:{closures:{},releases:{}},
 });
 export interface Change {
   actor: Actor;
@@ -51,6 +54,13 @@ export interface Commit {
   sequence: number;
   replayed: boolean;
   value: unknown;
+}
+/** 旧台账载荷缺少后加的复核轮分区时补默认值，保证旧库可继续办理与核验。 */
+function migrate(state: Partial<Book>): Book {
+  if (!state.rounds) {
+    state.rounds = emptyRoundBook();
+  }
+  return state as Book;
 }
 export class BookStore {
   readonly #db: DatabaseSync;
@@ -101,7 +111,7 @@ export class BookStore {
     return {
       sequence:Number(row.sequence),
       now:Math.max(Number(row.when_ms),time(this.#clock(),"服务时间")),
-      state:JSON.parse(String(row.payload)) as Book,
+      state:migrate(JSON.parse(String(row.payload)) as Partial<Book>),
     };
   }
 

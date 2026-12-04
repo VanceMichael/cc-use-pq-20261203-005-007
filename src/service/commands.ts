@@ -9,6 +9,10 @@ import { assign, assignmentAt, createShift, issuePacket, shiftAt, withdraw } fro
 import { ingest, returnAt, targetReturns } from "../field/returns.js";
 import { effectiveForm, publishForm } from "../forms/schema.js";
 import { decide, discardPending } from "../review/decisions.js";
+import {
+  closeRound, confirmSupplement, findSupplementOrder, ingestSupplement,
+  openRound, openSupplementOrder, reviewGate, finalizeRoundsForClosure, upholdRoundItem,
+} from "../review/rounds.js";
 import { incidentClosureEvidence } from "../operations/monitor.js";
 import { closeDistrict, ensureWritable, publish } from "../release/publication.js";
 import type { ActionResult, Book, Change } from "../store/book.js";
@@ -162,9 +166,71 @@ const commands: Record<string,Handler> = {
     const district=code(c.data.district);
     inDistrict(c.actor,district);
     need(!openForDistrict(c.state.incidents,campaign.id,district).length,"OPEN_INCIDENT","区域仍有待处理现场异常");
+    const gate=reviewGate(c.state.rounds,campaign.id,district);
+    need(gate.pending===0,"REVIEW_ROUND_OPEN",
+      "区域仍有未清独立复核（"+gate.pending+" 条样本未结论），不能先拿旧结果封存");
+    finalizeRoundsForClosure(c.state.rounds,campaign,district,c.actor,c.at);
     const closure=closeDistrict(c.state.publications,campaign,c.state.records,c.state.review,c.data,c.actor,mark(c.actor,c.at),
-      incidentClosureEvidence(c.state,campaign,district));
-    return action(campaign.id,closure.district,closure.id,{id:closure.id,hash:closure.hash,totals:closure.totals});
+      incidentClosureEvidence(c.state,campaign,district),c.state.rounds);
+    return action(campaign.id,closure.district,closure.id,{id:closure.id,hash:closure.hash,totals:closure.totals,
+      rounds:closure.rounds.map(ref=>({round:ref.round,manifest:ref.manifest,items:ref.items.length}))});
+  },
+  "review-round.open"(c) {
+    const campaign=scoped(c);
+    const district=code(c.data.district,"调查区");
+    ensureWritable(c.state.publications,campaign,district);
+    const round=openRound(c.state.rounds,c.state.records,c.state.review,c.state.roster,campaign,c.data,c.actor,mark(c.actor,c.at));
+    return action(campaign.id,round.district,round.id,round);
+  },
+  "review-round.uphold"(c) {
+    const campaign=scoped(c);
+    const roundId=code(c.data.round,"复核轮编号");
+    const round=c.state.rounds.rounds[roundId];
+    if (round) {
+      ensureWritable(c.state.publications,campaign,round.district);
+    }
+    const result=upholdRoundItem(c.state.rounds,campaign,c.data,c.actor,mark(c.actor,c.at));
+    return action(campaign.id,round?.district ?? "",result.item,result);
+  },
+  "review-round.supplement"(c) {
+    const campaign=scoped(c);
+    const roundId=code(c.data.round,"复核轮编号");
+    const round=c.state.rounds.rounds[roundId];
+    if (round) {
+      ensureWritable(c.state.publications,campaign,round.district);
+    }
+    const order=openSupplementOrder(c.state.rounds,campaign,c.data,c.actor,mark(c.actor,c.at));
+    return action(campaign.id,order.district,order.id,order);
+  },
+  "review-supplement.ingest"(c) {
+    const campaign=scoped(c);
+    const orderId=code(c.data.order,"补查单号");
+    const located=findSupplementOrder(c.state.rounds,orderId);
+    if (located) {
+      ensureWritable(c.state.publications,campaign,located.order.district);
+    }
+    const receipt=ingestSupplement(c.state.rounds,c.state.records,c.state.forms,campaign,c.data,c.actor,mark(c.actor,c.at));
+    return action(campaign.id,receipt.district,receipt.id,receipt);
+  },
+  "review-round.confirm"(c) {
+    const campaign=scoped(c);
+    const roundId=code(c.data.round,"复核轮编号");
+    const round=c.state.rounds.rounds[roundId];
+    if (round) {
+      ensureWritable(c.state.publications,campaign,round.district);
+    }
+    const result=confirmSupplement(c.state.rounds,campaign,c.data,c.actor,mark(c.actor,c.at));
+    return action(campaign.id,round?.district ?? "",result.conclusion.id,result);
+  },
+  "review-round.close"(c) {
+    const campaign=scoped(c);
+    const roundId=code(c.data.round,"复核轮编号");
+    const round=c.state.rounds.rounds[roundId];
+    if (round) {
+      ensureWritable(c.state.publications,campaign,round.district);
+    }
+    const result=closeRound(c.state.rounds,campaign,c.data,c.actor,mark(c.actor,c.at));
+    return action(campaign.id,round?.district ?? "",result.id,result);
   },
   "release.publish"(c) {
     const campaign=scoped(c);
@@ -172,6 +238,26 @@ const commands: Record<string,Handler> = {
     return action(campaign.id,"",result.id,result);
   },
 };
+// 复核轮域的兼容命令名；规范名称与字段以 README“独立复核轮”一节为准。
+commands["review-round.create"]=commands["review-round.open"]!;
+commands["review-round.start"]=commands["review-round.open"]!;
+commands["review-round.conclude"]=commands["review-round.uphold"]!;
+commands["review-round.resolve"]=commands["review-round.uphold"]!;
+commands["review-round.decide"]=commands["review-round.uphold"]!;
+commands["review-round.open-supplement"]=commands["review-round.supplement"]!;
+commands["review-round.confirm-supplement"]=commands["review-round.confirm"]!;
+commands["review-round.finish"]=commands["review-round.close"]!;
+commands["review-round.complete"]=commands["review-round.close"]!;
+commands["review-supplement.submit"]=commands["review-supplement.ingest"]!;
+commands["supplement.ingest"]=commands["review-supplement.ingest"]!;
+commands["audit-round.open"]=commands["review-round.open"]!;
+commands["audit-round.create"]=commands["review-round.open"]!;
+commands["audit-round.start"]=commands["review-round.open"]!;
+commands["audit-round.uphold"]=commands["review-round.uphold"]!;
+commands["audit-round.supplement"]=commands["review-round.supplement"]!;
+commands["audit-round.confirm"]=commands["review-round.confirm"]!;
+commands["audit-round.close"]=commands["review-round.close"]!;
+commands["audit-supplement.ingest"]=commands["review-supplement.ingest"]!;
 export function runCommand(store:BookStore,actor:Actor,input:unknown) {
   const request=object(input,"请求");
   need(typeof request.command==="string" && Object.hasOwn(commands,request.command),

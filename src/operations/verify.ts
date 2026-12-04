@@ -1,6 +1,9 @@
 import { checkIntakeRows } from "../frame/import_receipts.js";
 import { digest } from "../core/values.js";
 import { targetReturns } from "../field/returns.js";
+import {
+  drawBasis, evidenceClusters,
+} from "../review/rounds.js";
 import type { Campaign } from "../frame/directory.js";
 import type { Book } from "../store/book.js";
 
@@ -83,6 +86,69 @@ export function verifyBook(state:Book):Finding[] {
     flag(hash===digest(terms) && state.records.entries[decision.submission]?.hash===decision.submissionHash,
       decision.campaign,decision.id,"DECISION_LINK");
   }
+  for (const round of Object.values(state.rounds.rounds)) {
+    const manifest=round.manifest;
+    const {hash:manifestHash,...manifestTerms}=manifest;
+    flag(manifestHash===digest(manifestTerms),round.campaign,round.id,"ROUND_MANIFEST_HASH");
+    flag(manifest.campaign===round.campaign && manifest.district===round.district,
+      round.campaign,round.id,"ROUND_SCOPE");
+    for (const frame of manifest.frame) {
+      const entry=state.records.entries[frame.submission];
+      flag(Boolean(entry) && entry!.hash===frame.returnHash && entry!.status==="accepted",
+        round.campaign,round.id,"ROUND_FRAME_LINK");
+      const decision=state.review.decisions[frame.decision];
+      flag(Boolean(decision) && decision!.result==="accept" &&
+        decision!.submission===frame.submission && decision!.submissionHash===frame.returnHash &&
+        decision!.stamp.who===frame.originalReviewer,round.campaign,round.id,"ROUND_FRAME_DECISION");
+    }
+    const recomputedBasis=drawBasis(manifest.frame,manifest.basis.seed,
+      manifest.basis.seedLabel,manifest.basis.quota);
+    flag(digest(recomputedBasis)===digest(manifest.basis),round.campaign,round.id,"ROUND_DRAW");
+    flag(recomputedBasis.routine.join(",")===manifest.basis.routine.join(","),
+      round.campaign,round.id,"ROUND_DRAW_ORDER");
+    flag(digest(evidenceClusters(manifest.frame,manifest.linkRule.minSize))===digest(manifest.clusters),
+      round.campaign,round.id,"ROUND_CLUSTERS");
+    flag(manifest.samples.length===round.items.length,round.campaign,round.id,"ROUND_ITEMS");
+    for (const sample of manifest.samples) {
+      const item=round.items.find(candidate=>candidate.id===sample.id);
+      flag(Boolean(item) && item!.submission===sample.submission && item!.category===sample.category &&
+        item!.returnHash===sample.returnHash && digest([...item!.reasons])===digest([...sample.reasons]),
+        round.campaign,round.id,"ROUND_SAMPLE_LINK");
+    }
+    for (const item of round.items) {
+      if (item.conclusion) {
+        const {hash:conclusionHash,...conclusionTerms}=item.conclusion;
+        flag(conclusionHash===digest(conclusionTerms),round.campaign,round.id,"ROUND_CONCLUSION_HASH");
+      }
+      if (item.status==="upheld") {
+        flag(item.conclusion?.kind==="uphold",round.campaign,round.id,"ROUND_STATUS");
+      }
+      if (item.status==="supplement-open" || item.status==="supplement-submitted") {
+        flag(Boolean(item.supplement),round.campaign,round.id,"ROUND_SUPPLEMENT_LINK");
+      }
+      if (item.status==="overridden") {
+        const order=item.supplement;
+        const receipt=order?.receipt ? state.rounds.supplements[order.receipt] : undefined;
+        flag(Boolean(receipt) && order?.status==="confirmed" &&
+          item.conclusion?.kind==="override" && item.conclusion.supplement===receipt?.id &&
+          item.conclusion.supplementHash===receipt?.hash,round.campaign,round.id,"ROUND_OVERRIDE");
+        if (receipt) {
+          const {hash:receiptHash,...receiptTerms}=receipt;
+          flag(receiptHash===digest(receiptTerms),round.campaign,round.id,"SUPPLEMENT_HASH");
+        }
+      }
+    }
+    if (round.status==="closed") {
+      flag(Boolean(round.closed) && round.items.every(item=>
+        item.status==="upheld" || item.status==="overridden"),round.campaign,round.id,"ROUND_CLOSE");
+    }
+  }
+  for (const receipt of Object.values(state.rounds.supplements)) {
+    const {hash,...terms}=receipt;
+    flag(hash===digest(terms),receipt.campaign,receipt.id,"SUPPLEMENT_HASH");
+    flag(Boolean(state.rounds.rounds[receipt.round]?.items.some(item=>item.id===receipt.item)),
+      receipt.campaign,receipt.id,"SUPPLEMENT_LINK");
+  }
   for (const closure of closures) {
     const {hash,...terms}=closure;
     flag(hash===digest(terms),closure.campaign,closure.id,"CLOSURE_HASH");
@@ -91,6 +157,39 @@ export function verifyBook(state:Book):Finding[] {
     for (const item of closure.coverage) {
       flag(state.records.entries[item.submission]?.hash===item.returnHash &&
         state.review.decisions[item.decision]?.hash===item.reviewHash,closure.campaign,closure.id,"CLOSURE_LINK");
+      if (item.audit) {
+        const audit=item.audit;
+        const round=state.rounds.rounds[audit.round];
+        flag(Boolean(round) && round!.manifest.hash===audit.manifest,
+          closure.campaign,closure.id,"CLOSURE_AUDIT_ROUND");
+        flag(round?.items.some(candidate=>candidate.id===audit.item &&
+          candidate.conclusion?.hash===audit.conclusionHash),
+          closure.campaign,closure.id,"CLOSURE_AUDIT_CONCLUSION");
+        if (audit.adopted) {
+          const receipt=state.rounds.supplements[audit.adopted.receipt];
+          flag(Boolean(receipt) && receipt!.hash===audit.adopted.receiptHash,
+            closure.campaign,closure.id,"CLOSURE_AUDIT_ADOPTED");
+        }
+      }
+    }
+    for (const ref of closure.rounds ?? []) {
+      const round=state.rounds.rounds[ref.round];
+      flag(Boolean(round) && round!.manifest.hash===ref.manifest && digest(round)===ref.roundHash,
+        closure.campaign,closure.id,"CLOSURE_ROUND");
+      for (const refItem of ref.items) {
+        const item=round?.items.find(candidate=>candidate.id===refItem.item);
+        flag(Boolean(item) && item!.conclusion?.hash===refItem.conclusion &&
+          item!.submission===refItem.submission,closure.campaign,closure.id,"CLOSURE_ROUND_ITEM");
+        if (refItem.disposition==="override") {
+          const receipt=state.rounds.supplements[refItem.adoptedSubmission];
+          flag(Boolean(receipt) && receipt!.hash===refItem.adoptedHash,
+            closure.campaign,closure.id,"CLOSURE_ROUND_ADOPTED");
+        } else {
+          flag(refItem.adoptedSubmission===refItem.submission &&
+            state.records.entries[refItem.submission]?.hash===refItem.adoptedHash,
+            closure.campaign,closure.id,"CLOSURE_ROUND_ADOPTED");
+        }
+      }
     }
   }
   for (const release of Object.values(state.publications.releases)) {

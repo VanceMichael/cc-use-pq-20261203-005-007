@@ -6,6 +6,8 @@ import { targetReturns } from "../field/returns.js";
 import type { Outcome, Returns } from "../field/returns.js";
 import { approved } from "../review/decisions.js";
 import type { Review } from "../review/decisions.js";
+import { adoptionFor, closureRoundRefs, coverageAuditLink } from "../review/rounds.js";
+import type { CaseAdoption, ClosureRoundRef, ReviewCoverageLink, RoundBook } from "../review/rounds.js";
 import type { Answers } from "../forms/schema.js";
 
 export interface Coverage {
@@ -19,6 +21,7 @@ export interface Coverage {
   reviewHash: string;
   schema: string;
   answers: Answers;
+  audit?: ReviewCoverageLink;
 }
 export interface GroupTotal {
   count: number;
@@ -37,6 +40,7 @@ export interface Closure {
   stamp: Mark;
   coverage: Coverage[];
   incidents: {id:string;target:string;sig:string;stamp?:Mark}[];
+  rounds: ClosureRoundRef[];
   totals: GroupTotal;
   hash: string;
 }
@@ -57,7 +61,10 @@ export interface Publications {
   releases: Record<string, Release>;
 }
 
-function resultFor(target: Target, campaign: Campaign, records: Returns, review: Review): Coverage | undefined {
+function resultFor(
+  target: Target, campaign: Campaign, records: Returns, review: Review,
+  adoption?: CaseAdoption,
+): Coverage | undefined {
   const results = targetReturns(records, campaign.id, target.id).filter(item => item.status === "accepted");
   need(results.length <= 1, "COVERAGE_CONFLICT", "对象存在多条有效登记：" + target.id);
   const [result] = results;
@@ -65,15 +72,28 @@ function resultFor(target: Target, campaign: Campaign, records: Returns, review:
     return undefined;
   }
   const decision = approved(review, result);
-  return {target:target.id,kind:target.kind,sector:target.sector,outcome:result.outcome,
+  const coverage: Coverage = {target:target.id,kind:target.kind,sector:target.sector,outcome:result.outcome,
     submission:result.id,decision:decision.id,returnHash:result.hash,reviewHash:decision.hash,
     schema:result.schema,answers:{...result.answers}};
+  if (adoption) {
+    coverage.audit = coverageAuditLink(adoption);
+    if (adoption.supplement) {
+      // 补查确认后，补查回执成为唯一被采用的回执；原回执与原决定仍留历史并被引用。
+      coverage.outcome = adoption.supplement.outcome;
+      coverage.answers = {...adoption.supplement.answers};
+      coverage.schema = adoption.supplement.schema;
+    }
+  }
+  return coverage;
 }
-export function coverageFor(campaign: Campaign, district: string, records: Returns, reviews: Review) {
+export function coverageFor(
+  campaign: Campaign, district: string, records: Returns, reviews: Review, rounds?: RoundBook,
+) {
   const rows: Coverage[] = [];
   const missing: string[] = [];
+  const adoptions = rounds ? adoptionFor(rounds, campaign.id, district) : undefined;
   for (const target of districtTargets(campaign,district)) {
-    const result = resultFor(target,campaign,records,reviews);
+    const result = resultFor(target, campaign, records, reviews, adoptions?.get(target.id));
     if (result) {
       rows.push(result);
     } else {
@@ -111,7 +131,7 @@ export function ensureWritable(publications: Publications,campaign: Campaign,dis
 }
 export function closeDistrict(
   publications: Publications,campaign: Campaign,records: Returns,reviews: Review,
-  raw:unknown,actor:Actor,stamp:Mark,incidents:Closure["incidents"],
+  raw:unknown,actor:Actor,stamp:Mark,incidents:Closure["incidents"],roundBook:RoundBook,
 ): Closure {
   permission(actor,"coordinator");
   const input=object(raw,"分区封存");
@@ -122,10 +142,11 @@ export function closeDistrict(
   need(!publications.closures[id],"CLOSURE_EXISTS","封存编号已使用");
   need(stamp.when>=campaign.closes,"CLOSE_EARLY","须等现场登记期结束后封存");
   const frame=frameReady(campaign);
-  const current=coverageFor(campaign,district,records,reviews);
+  const current=coverageFor(campaign,district,records,reviews,roundBook);
   need(!current.missing.length,"COVERAGE_OPEN","仍有未核准对象："+current.missing.slice(0,12).join("、"));
+  const roundRefs: ClosureRoundRef[] = closureRoundRefs(roundBook,campaign.id,district);
   const terms={id,campaign:campaign.id,district,frame,stamp,
-    coverage:current.rows,incidents,totals:totals(current.rows)};
+    coverage:current.rows,incidents,rounds:roundRefs,totals:totals(current.rows)};
   const closure={...terms,hash:digest(terms)};
   publications.closures[id]=closure;
   return closure;
